@@ -1,6 +1,7 @@
 # Sensitive Credentials - DO NOT COMMIT
 oauth_tokens.json
 config.ini
+ibkr_config.ini
 
 # Logs
 *.log

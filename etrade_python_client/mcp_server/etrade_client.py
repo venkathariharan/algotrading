@@ -1,12 +1,9 @@
-"""E*TRADE API Client Wrapper for MCP Server"""
+"""E*TRADE API Client for order placement"""
 import json
 import logging
 import configparser
 import os
 from rauth import OAuth1Session
-from accounts.accounts import Accounts
-from market.market import Market
-from order.order import Order
 
 logger = logging.getLogger('my_logger')
 
@@ -63,7 +60,6 @@ class EtradeClient:
     
     def get_accounts(self):
         """Get list of accounts"""
-        accounts_obj = Accounts(self.session, self.base_url)
         url = self.base_url + "/v1/accounts/list.json"
         response = self.session.get(url, header_auth=True)
         
@@ -78,7 +74,8 @@ class EtradeClient:
     def get_account_balance(self, account_id_key: str):
         """Get account balance"""
         url = self.base_url + f"/v1/accounts/{account_id_key}/balance.json"
-        headers = {"consumerkey": self.config["DEFAULT"]["CONSUMER_KEY"]}
+        consumer_key = self._get_consumer_key()
+        headers = {"consumerkey": consumer_key} if consumer_key else {}
         params = {"instType": "BROKERAGE", "realTimeNAV": "true"}
         response = self.session.get(url, header_auth=True, params=params, headers=headers)
         
@@ -94,7 +91,44 @@ class EtradeClient:
         if response.status_code == 200:
             return response.json()
         return None
-    
+
+    def get_option_expire_dates(self, symbol: str, expiry_type: str = "ALL"):
+        """Get option expiration dates for symbol. expiry_type: ALL, WEEKLY, MONTHLY, etc."""
+        url = self.base_url + "/v1/market/optionexpiredate.json"
+        params = {"symbol": symbol.upper(), "expiryType": expiry_type}
+        response = self.session.get(url, params=params)
+        if response.status_code == 200:
+            return response.json()
+        return None
+
+    def get_option_chains(
+        self,
+        symbol: str,
+        expiry_year: int,
+        expiry_month: int,
+        expiry_day: int,
+        strike_price_near: float,
+        no_of_strikes: int = 30,
+        include_weekly: bool = True,
+        chain_type: str = "CALLPUT",
+    ):
+        """Get option chain for symbol and expiration. Returns OptionChainResponse."""
+        url = self.base_url + "/v1/market/optionchains.json"
+        params = {
+            "symbol": symbol.upper(),
+            "expiryYear": expiry_year,
+            "expiryMonth": expiry_month,
+            "expiryDay": expiry_day,
+            "strikePriceNear": strike_price_near,
+            "noOfStrikes": no_of_strikes,
+            "includeWeekly": str(include_weekly).lower(),
+            "chainType": chain_type,
+        }
+        response = self.session.get(url, params=params)
+        if response.status_code == 200:
+            return response.json()
+        return None
+
     def get_orders(self, account_id_key: str, status: str = "OPEN"):
         """Get orders for an account by status"""
         url = self.base_url + f"/v1/accounts/{account_id_key}/orders.json"
@@ -153,14 +187,9 @@ class EtradeClient:
         if not account:
             return {"error": "Account not found"}
         
-        # Create order object
-        order_obj = Order(self.session, account, self.base_url)
-        
-        # Use the existing place_order_flow but with provided details
-        # For MCP, we'll create a simplified order placement
-        return self._place_order_simple(order_obj, account, order_details)
+        return self._place_order_simple(account, order_details)
     
-    def _place_order_simple(self, order_obj, account, order_details):
+    def _place_order_simple(self, account, order_details):
         """Place order using simplified flow for MCP"""
         try:
             import random
@@ -268,4 +297,70 @@ class EtradeClient:
         except Exception as e:
             logger.error(f"Error placing order: {e}")
             return {"error": str(e)}
+
+    def _place_option_order(self, account: dict, order_details: dict) -> dict:
+        """Place a single option order (OPTN). Used by iron condor for multi-leg."""
+        import random
+        consumer_key = self._get_consumer_key()
+        if not consumer_key:
+            return {"error": "CONSUMER_KEY not found in config.ini or oauth_tokens.json."}
+
+        url = self.base_url + "/v1/accounts/" + account["accountIdKey"] + "/orders/preview.json"
+        headers = {"Content-Type": "application/xml", "consumerKey": consumer_key}
+        client_order_id = str(random.randint(1000000000, 9999999999))
+        limit_price = order_details.get("limit_price", "")
+        price_type = order_details.get("price_type", "LIMIT")
+        order_term = order_details.get("order_term", "GOOD_FOR_DAY")
+        symbol = str(order_details.get("symbol", "")).strip()
+        order_action = order_details.get("order_action", "BUY")
+        quantity = str(order_details.get("quantity", 1))
+
+        payload = """<PreviewOrderRequest>
+                       <orderType>OPTN</orderType>
+                       <clientOrderId>{0}</clientOrderId>
+                       <Order>
+                           <allOrNone>false</allOrNone>
+                           <priceType>{1}</priceType>
+                           <orderTerm>{2}</orderTerm>
+                           <marketSession>REGULAR</marketSession>
+                           <stopPrice></stopPrice>
+                           <limitPrice>{3}</limitPrice>
+                           <Instrument>
+                               <Product>
+                                   <securityType>OPTN</securityType>
+                                   <symbol>{4}</symbol>
+                               </Product>
+                               <orderAction>{5}</orderAction>
+                               <quantityType>QUANTITY</quantityType>
+                               <quantity>{6}</quantity>
+                           </Instrument>
+                       </Order>
+                   </PreviewOrderRequest>""".format(
+            client_order_id, price_type, order_term, limit_price, symbol, order_action, quantity
+        )
+
+        response = self.session.post(url, header_auth=True, headers=headers, data=payload)
+        if response.status_code != 200:
+            err = response.json() if response.text else {}
+            return {"error": err.get("Error", {}).get("message", f"HTTP {response.status_code}")}
+
+        data = response.json()
+        if "PreviewOrderResponse" not in data or "PreviewIds" not in data["PreviewOrderResponse"]:
+            return {"error": data.get("Error", {}).get("message", "Preview failed")}
+
+        preview_id = data["PreviewOrderResponse"]["PreviewIds"][0]["previewId"]
+        place_url = self.base_url + "/v1/accounts/" + account["accountIdKey"] + "/orders/place.json"
+        place_payload = f"<PlaceOrderRequest><previewId>{preview_id}</previewId></PlaceOrderRequest>"
+        place_response = self.session.post(place_url, header_auth=True, headers=headers, data=place_payload)
+
+        if place_response.status_code != 200:
+            err = place_response.json() if place_response.text else {}
+            return {"error": err.get("Error", {}).get("message", f"Place failed: {place_response.status_code}")}
+
+        place_data = place_response.json()
+        if "PlaceOrderResponse" in place_data and "OrderIds" in place_data["PlaceOrderResponse"]:
+            order_id = place_data["PlaceOrderResponse"]["OrderIds"][0]["orderId"]
+            return {"success": True, "order_id": order_id}
+
+        return {"error": place_data.get("Error", {}).get("message", "Place order failed")}
 

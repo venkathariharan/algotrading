@@ -4,15 +4,16 @@ CONSUMER_SECRET = your_consumer_secret_here
 SANDBOX_BASE_URL=https://apisb.etrade.com
 PROD_BASE_URL=https://api.etrade.com
 
-[OPTIONS_CHAIN]
-# Data source: "ETRADE" or "CBOE" or "AUTO" (tries E*TRADE first, falls back to CBOE)
-DATA_SOURCE = AUTO
-
-[CBOE]
-# CBOE API endpoint (if using CBOE)
-API_URL = https://www.cboe.com
-# CBOE may require API key if they have premium access
-API_KEY = 
+[EMAIL]
+# SMTP settings for order notifications
+# Gmail: use App Password (not regular password)
+SMTP_HOST = smtp.gmail.com
+SMTP_PORT = 587
+SMTP_USER = your_email@gmail.com
+SMTP_PASSWORD = your_app_password
+FROM_ADDR = your_email@gmail.com
+# Send order confirmation to this address after every order (optional)
+NOTIFY_EMAIL = your_email@gmail.com
 
 
 

@@ -1,88 +1,82 @@
-# E*TRADE API Python Sample Application
+# Algotrading — E*TRADE + IBKR Order Placement & Iron Condor
 
-This sample Python application provides examples on using the ETRADE API endpoints.
+Place orders on E*TRADE (live) and IBKR (paper), and run SPX iron condor strategy.
 
-## Table of Contents
-
-* [Requirements](#requirements)
-* [Setup](#setup)
-* [Running Code](#running-code)
-
-## Requirements
-
-In order to run this sample application you need the following three items:
-
-1. Python 3 - this sample application is written in Python and requires Python 3. If you do not
-already have Python 3 installed, download it from
-
-   [`https://www.python.org/downloads/`](https://www.python.org/downloads/).
-
-2. An [E*TRADE](https://us.etrade.com) account
-
-3. E*TRADE consumer key and consumer secret.
-
-
-## Setup
-
-1. Unzip python zip file
-
-2. Edit [`config.ini`](EtradePythonClient/etrade_python_client/config.ini)
-with your consumer key and consumer secret; copy these from your application's keys' section
-
-3. Create the virtual environment by running the Python's venv command; see the command syntax below
+## Project Structure
 
 ```
-$ python3 -m venv venv
+algotrading/
+├── README.md
+├── requirements.txt
+└── etrade_python_client/
+    ├── README.md
+    ├── HOW_TO_USE.md
+    ├── config.ini.example          # Copy to config.ini
+    ├── oauth_tokens.json.example   # Copy to oauth_tokens.json
+    ├── ibkr_config.ini.example     # Copy to ibkr_config.ini (for IBKR)
+    ├── etrade_python_client.py     # E*TRADE OAuth authentication
+    ├── dual_trade_cli.py           # CLI: place orders on both platforms
+    ├── iron_condor.py              # SPX iron condor: summarize & place
+    └── mcp_server/
+        ├── etrade_client.py        # E*TRADE API client
+        ├── ibkr_client.py          # IBKR API client
+        └── tools.py                # Shared trading tools
 ```
 
-4. Activate the Python virtual environment
+## Capabilities
 
-On Windows, run:
+- **E*TRADE**: Place stock orders (live)
+- **IBKR**: Place stock/options orders (paper)
+- **Dual**: Place same order on both platforms
+- **Iron Condor**: Build and place 4-leg SPX iron condor (Put Sell 15Δ 1DTE, Put Buy 0Δ 2DTE, Call Sell 15Δ 1DTE, Call Buy 0Δ 2DTE)
 
-```
-$ venv\Scripts\activate.bat
-```
+## Quick Start
 
-On Unix or Mac OS, run:
-
-```
-$ source venv/bin/activate
-```
-
-5. Use pip to install dependencies for the sample application
-
-```
-$ pip install -r requirements.txt
+```powershell
+cd etrade_python_client
+python -m venv venv
+.\venv\Scripts\activate
+pip install -r ..\requirements.txt
+copy config.ini.example config.ini
+copy oauth_tokens.json.example oauth_tokens.json
 ```
 
-6. Run the sample application
+Edit `config.ini` with E*TRADE credentials, then authenticate:
 
-```
-$ cd etrade_python_client
-$ python3 etrade_python_client.py
-```
-
-## Running Code
-
-Complete these steps to run the code for the sample application:
-
-1. Activate the Python virtual environment
-
-On Windows, run:
-
-```
-$ venv\Scripts\activate.bat
+```powershell
+python etrade_python_client.py
 ```
 
-On Unix or Mac OS, run:
+## Commands
 
-```
-$ source venv/bin/activate
+### Iron Condor (standalone)
+
+```powershell
+python iron_condor.py --summary
+python iron_condor.py --summary --export summary.md
+python iron_condor.py --place-ibkr
+python iron_condor.py --place-etrade --account YOUR_ACCOUNT_ID_KEY
+python iron_condor.py --place-ibkr --place-etrade --account YOUR_ACCOUNT_ID_KEY
 ```
 
-2. Run the application
+### Dual-Broker CLI (interactive or command-line)
 
+```powershell
+python dual_trade_cli.py
+python dual_trade_cli.py accounts
+python dual_trade_cli.py place-dual --symbol AAPL --action BUY --quantity 1
+python dual_trade_cli.py place-etrade --symbol AAPL --action BUY --quantity 1
+python dual_trade_cli.py place-ibkr --symbol AAPL --action BUY --quantity 1
+python dual_trade_cli.py iron-condor --summary
+python dual_trade_cli.py iron-condor --place-ibkr --place-etrade --account YOUR_ACCOUNT_ID_KEY
 ```
-$ cd etrade_python_client
-$ python3 etrade_python_client.py
-```
+
+## IBKR Setup
+
+1. Start TWS or IB Gateway in **Paper** mode
+2. Enable API (Edit → Global Configuration → API → Settings)
+3. Copy `ibkr_config.ini.example` to `ibkr_config.ini` (port 7497 for TWS Paper, 4002 for IB Gateway)
+
+## Documentation
+
+- [HOW_TO_USE.md](etrade_python_client/HOW_TO_USE.md) — Setup and command reference

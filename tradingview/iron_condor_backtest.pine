@@ -1,0 +1,161 @@
+//@version=5
+// SPX iron condor — modeled weekly backtest per tradingview/STRATEGY_DOC.md
+// Daily chart recommended; set visible range to ~5 years. Not real option quotes.
+indicator("SPX IC backtest (STRATEGY_DOC)", shorttitle="IC Backtest", overlay=true, max_lines_count=50, max_labels_count=50)
+
+// === Reference: STRATEGY_DOC.md — Tue entry, Wed exit, 90% profit if no breach, 10% alloc, $25k start ===
+
+// --- Capital & sizing (doc defaults) ---
+grpCap = "Capital & sizing"
+startingCapitalIn = input.float(25000.0, "Starting capital ($)", minval=1000, step=1000, group=grpCap)
+allocationPct = input.float(10.0, "Allocation per trade (% of equity)", minval=0.1, maxval=100, step=0.5, group=grpCap)
+profitTargetPct = input.float(0.9, "Profit target (fraction of credit kept)", minval=0.1, maxval=1, step=0.05, group=grpCap,
+     tooltip="0.9 = keep ~90% of net credit when no short-strike breach (doc §4).")
+roundTripFees = input.float(0.0, "Round-trip fees per IC ($)", minval=0, group=grpCap)
+
+// --- Strikes (delta proxy — tune to match live chain) ---
+grpK = "Strike proxy (% from Tue open)"
+putShortPct = input.float(1.2, "Put short (sold)", step=0.1, group=grpK)
+putLongPct = input.float(2.5, "Put long (bought)", step=0.1, group=grpK)
+callShortPct = input.float(1.2, "Call short (sold)", step=0.1, group=grpK)
+callLongPct = input.float(2.5, "Call long (bought)", step=0.1, group=grpK)
+
+grpP = "Premium model"
+netCreditUsd = input.float(500.0, "Net credit $ per 1 IC at entry", minval=1, group=grpP)
+mult = input.float(100.0, "$ per SPX point", minval=1, group=grpP)
+
+grpM = "Misc"
+warmupBars = input.int(50, "Warmup bars before first trade", minval=5, group=grpM)
+
+// --- Session proxy (doc: Tue 9:32 ET, Wed 2 PM ET) — daily bar uses Tue open / Wed close ---
+// --- State ---
+var bool openIc = false
+var float kPutShort = na
+var float kPutLong = na
+var float kCallShort = na
+var float kCallLong = na
+var int contractsThis = 1
+var float modelEquity = na
+var float peakEquity = na
+var float maxDDPct = 0.0
+var float maxDDDollars = 0.0
+var int trades = 0
+var int wins = 0
+var float sumPnL = 0.0
+var float sumWinners = 0.0
+var float maxWinner = na
+var float maxLoser = na
+var int firstTradeTime = na
+
+// ms per year (time_close is UNIX ms)
+MS_PER_YEAR = 365.25 * 86400000.0
+
+isTue = dayofweek == dayofweek.tuesday
+isWed = dayofweek == dayofweek.wednesday
+
+f_intrinsic_usd(_s, _kps, _kpl, _kcs, _kcl, _m) =>
+    _ip = -(math.max(0.0, _kps - _s) - math.max(0.0, _kpl - _s) + math.max(0.0, _s - _kcs) - math.max(0.0, _s - _kcl))
+    _ip * _m
+
+f_exit_pnl(_spotExit, _credit, _contracts, _kps, _kpl, _kcs, _kcl, _m) =>
+    _intr = f_intrinsic_usd(_spotExit, _kps, _kpl, _kcs, _kcl, _m)
+    _credit * _contracts + _intr * _contracts
+
+// Init equity
+if barstate.isfirst
+    modelEquity := startingCapitalIn
+    peakEquity := startingCapitalIn
+
+// Wednesday: exit position opened prior Tuesday (daily proxy for Wed 2 PM ET)
+if openIc and isWed and bar_index > warmupBars
+    breachTue = low[1] <= kPutShort or high[1] >= kCallShort
+    breachWed = low <= kPutShort or high >= kCallShort
+    grossPnl = breachTue ? f_exit_pnl(close[1], netCreditUsd, contractsThis, kPutShort, kPutLong, kCallShort, kCallLong, mult) : breachWed ? f_exit_pnl(close, netCreditUsd, contractsThis, kPutShort, kPutLong, kCallShort, kCallLong, mult) : profitTargetPct * netCreditUsd * contractsThis
+    pnl = grossPnl - roundTripFees
+    // Stats
+    trades := trades + 1
+    sumPnL := sumPnL + pnl
+    if pnl > 0
+        wins := wins + 1
+        sumWinners := sumWinners + pnl
+        maxWinner := na(maxWinner) ? pnl : math.max(maxWinner, pnl)
+    else
+        maxLoser := na(maxLoser) ? pnl : math.min(maxLoser, pnl)
+    modelEquity := modelEquity + pnl
+    peakEquity := math.max(peakEquity, modelEquity)
+    ddD = peakEquity - modelEquity
+    maxDDDollars := math.max(maxDDDollars, ddD)
+    ddPct = peakEquity > 0 ? ddD / peakEquity : 0.0
+    maxDDPct := math.max(maxDDPct, ddPct)
+    openIc := false
+    kPutShort := na
+    kPutLong := na
+    kCallShort := na
+    kCallLong := na
+
+// Tuesday: new entry (flat only — doc: no overlap)
+if not openIc and isTue and bar_index > warmupBars
+    spot = open
+    kPutShort := spot * (1.0 - putShortPct / 100.0)
+    kPutLong := spot * (1.0 - putLongPct / 100.0)
+    kCallShort := spot * (1.0 + callShortPct / 100.0)
+    kCallLong := spot * (1.0 + callLongPct / 100.0)
+    putW = (kPutShort - kPutLong) * mult
+    callW = (kCallLong - kCallShort) * mult
+    maxLossIc = math.max(putW + callW - netCreditUsd, netCreditUsd * 0.01)
+    riskBudget = modelEquity * (allocationPct / 100.0)
+    contractsThis := int(math.max(1, math.floor(riskBudget / maxLossIc)))
+    openIc := true
+    if na(firstTradeTime)
+        firstTradeTime := time_close
+
+// --- Final metrics (evaluated on each bar; table uses last bar) ---
+endingCapital = nz(modelEquity, startingCapitalIn)
+totalPL = endingCapital - startingCapitalIn
+totalPLPct = startingCapitalIn > 0 ? 100.0 * totalPL / startingCapitalIn : na
+yearsElapsed = barstate.islast and not na(firstTradeTime) and trades > 0 ? (time_close - firstTradeTime) / MS_PER_YEAR : na
+cagr = not na(yearsElapsed) and yearsElapsed > 0.05 and endingCapital > 0 and startingCapitalIn > 0 ? math.pow(endingCapital / startingCapitalIn, 1.0 / yearsElapsed) - 1.0 : na
+marRatio = not na(cagr) and maxDDPct > 0.0001 ? cagr / maxDDPct : na
+
+float winPct = trades > 0 ? 100.0 * wins / trades : na
+float avgPerTrade = trades > 0 ? sumPnL / trades : na
+float avgWinner = wins > 0 ? sumWinners / wins : na
+
+// --- Table ---
+var table stats = table.new(position.bottom_right, 2, 16, border_width=1, frame_color=color.gray, frame_width=1)
+if barstate.islast
+    table.cell(stats, 0, 0, "Metric", bgcolor=color.rgb(50, 50, 70), text_color=color.white)
+    table.cell(stats, 1, 0, "Value", bgcolor=color.rgb(50, 50, 70), text_color=color.white)
+    table.cell(stats, 0, 1, "1) P/L ($)")
+    table.cell(stats, 1, 1, str.tostring(totalPL, "#.##"))
+    table.cell(stats, 0, 2, "   P/L (%)")
+    table.cell(stats, 1, 2, na(totalPLPct) ? "n/a" : str.tostring(totalPLPct, "#.##") + "%")
+    table.cell(stats, 0, 3, "2) CAGR")
+    table.cell(stats, 1, 3, na(cagr) ? "n/a" : str.tostring(cagr * 100, "#.##") + "%")
+    table.cell(stats, 0, 4, "3) Max drawdown ($)")
+    table.cell(stats, 1, 4, str.tostring(maxDDDollars, "#.##"))
+    table.cell(stats, 0, 5, "   Max DD (%)")
+    table.cell(stats, 1, 5, str.tostring(maxDDPct * 100, "#.##") + "%")
+    table.cell(stats, 0, 6, "4) MAR ratio")
+    table.cell(stats, 1, 6, na(marRatio) ? "n/a" : str.tostring(marRatio, "#.##"))
+    table.cell(stats, 0, 7, "5) Win %")
+    table.cell(stats, 1, 7, na(winPct) ? "n/a" : str.tostring(winPct, "#.##") + "%")
+    table.cell(stats, 0, 8, "6) Ending capital")
+    table.cell(stats, 1, 8, str.tostring(endingCapital, "#.##"))
+    table.cell(stats, 0, 9, "7) Avg / trade ($)")
+    table.cell(stats, 1, 9, na(avgPerTrade) ? "n/a" : str.tostring(avgPerTrade, "#.##"))
+    table.cell(stats, 0, 10, "8) Avg winner ($)")
+    table.cell(stats, 1, 10, na(avgWinner) ? "n/a" : str.tostring(avgWinner, "#.##"))
+    table.cell(stats, 0, 11, "9) Max winner ($)")
+    table.cell(stats, 1, 11, na(maxWinner) ? "n/a" : str.tostring(maxWinner, "#.##"))
+    table.cell(stats, 0, 12, "10) Max loser ($)")
+    table.cell(stats, 1, 12, na(maxLoser) ? "n/a" : str.tostring(maxLoser, "#.##"))
+    table.cell(stats, 0, 13, "11) # trades")
+    table.cell(stats, 1, 13, str.tostring(trades))
+    table.cell(stats, 0, 14, "12) # winners")
+    table.cell(stats, 1, 14, str.tostring(wins))
+    table.cell(stats, 0, 15, "Years in test")
+    table.cell(stats, 1, 15, na(yearsElapsed) ? "n/a" : str.tostring(yearsElapsed, "#.##"))
+
+// Equity curve (lower pane)
+plot(modelEquity, "Modeled equity ($)", color=color.teal, linewidth=2, display=display.pane)
